@@ -1,0 +1,71 @@
+<?xml version="1.0"?>
+<project version="2">
+	<pipeline>
+		<pass name="Simple" type="shader" active="true" patchverts="1">
+			<shader type="vs" path="shaders\BlackHoleShader_SimpleVS.glsl" entry="main" />
+			<shader type="ps" path="shaders\BlackHoleShader_SimplePS.glsl" entry="main" />
+			<inputlayout>
+				<item value="Position" semantic="POSITION" />
+				<item value="Normal" semantic="NORMAL" />
+				<item value="Texcoord" semantic="TEXCOORD0" />
+			</inputlayout>
+			<rendertexture />
+			<items>
+				<item name="screen" type="geometry">
+					<type>ScreenQuadNDC</type>
+					<width>1</width>
+					<height>1</height>
+					<depth>1</depth>
+					<topology>TriangleList</topology>
+				</item>
+			</items>
+			<itemvalues />
+			<variables>
+				<variable type="float2" name="iResolution" system="ViewportSize" />
+				<variable type="float" name="iTime" system="Time" />
+				<variable type="float" name="keyUp">
+					<row>
+						<value>0</value>
+					</row>
+				</variable>
+				<variable type="float" name="keyDown">
+					<row>
+						<value>0</value>
+					</row>
+				</variable>
+				<variable type="float" name="keyRight">
+					<row>
+						<value>0</value>
+					</row>
+				</variable>
+				<variable type="float" name="keyLeft">
+					<row>
+						<value>0</value>
+					</row>
+				</variable>
+			</variables>
+			<macros>
+				<define name="keyLeft" active="true">IsKeyDown(37)</define>
+				<define name="keyRight" active="true">IsKeyDown(39)</define>
+				<define name="keyUp" active="true">IsKeyDown(38)</define>
+			</macros>
+		</pass>
+	</pipeline>
+	<objects />
+	<cameras />
+	<settings>
+		<entry type="property" name="Simple" item="pipe" />
+		<entry type="file" name="Simple" shader="vs" />
+		<entry type="file" name="Simple" shader="ps" />
+		<entry type="camera" fp="true">
+			<positionX>0.121040605</positionX>
+			<positionY>-0.623116136</positionY>
+			<positionZ>0.787846744</positionZ>
+			<yaw>145.549896</yaw>
+			<pitch>42.0999756</pitch>
+		</entry>
+		<entry type="clearcolor" r="0" g="0" b="0" a="0" />
+		<entry type="usealpha" val="false" />
+	</settings>
+	<plugindata />
+</project>

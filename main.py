@@ -4,10 +4,18 @@ from pathlib import Path
 import glfw
 import moderngl
 import numpy as np
+import sys
+from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+def get_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent
+
+BASE_DIR = get_base_dir()
 VERT_PATH = BASE_DIR / "spacetime.vert"
 FRAG_PATH = BASE_DIR / "spacetime.frag"
+ICON_PATH = BASE_DIR / "icon.png"
 
 BLIT_VERT = """
 #version 330 core
@@ -103,6 +111,15 @@ def main():
     if not window:
         glfw.terminate()
         raise RuntimeError("Failed to create GLFW window")
+    if ICON_PATH.exists():
+        try:
+            from PIL import Image
+            img = Image.open(ICON_PATH).convert("RGBA")
+            sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (256, 256)]
+            icons = [img.resize(s, Image.Resampling.LANCZOS) for s in sizes]
+            glfw.set_window_icon(window, len(icons), icons)
+        except Exception as exc:
+            print(f"[Icon Warning] {exc}")
 
     glfw.make_context_current(window)
     glfw.swap_interval(1)

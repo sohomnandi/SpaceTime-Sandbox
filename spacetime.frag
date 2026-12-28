@@ -489,33 +489,34 @@ vec3 traceKerr(vec3 ro, vec3 rd) {
 }
 
 // ============================================================
-// MODE 2: MORRIS-THORNE TRAVERSABLE WORMHOLE (RK4 Planar Geodesics)
+// MODE 2: MORRIS-THORNE TRAVERSABLE WORMHOLE (RK4 + Exact Throat Jump)
 // ============================================================
-void wormholeRadius(float l, float b0, float a_w, float M_w, out float r, out float dr) {
+void wormholeRadius(float l, float b0, float a_w, float M_w, float invPiMw, out float r, out float dr) {
     float al = abs(l);
     if (al <= a_w) {
         r = b0;
         dr = 0.0;
     } else {
-        float x = 2.0 * (al - a_w) / (PI * M_w);
+        float x = (al - a_w) * invPiMw;
         r = b0 + M_w * (x * atan(x) - 0.5 * log(1.0 + x * x));
         dr = sign(l) * (2.0 / PI) * atan(x);
     }
 }
 
-vec3 wormholeDeriv(vec3 st, float B, float b0, float a_w, float M_w) {
+vec3 wormholeDeriv(vec3 st, float B, float B2, float b0, float a_w, float M_w, float invPiMw) {
     float r, dr;
-    wormholeRadius(st.x, b0, a_w, M_w, r, dr);
-    float r2 = r * r;
-    float ddl = (B * B * dr) / (r2 * r + 1e-6);
-    float dpsi = B / (r2 + 1e-6);
-    return vec3(st.y, ddl, dpsi);
+    wormholeRadius(st.x, b0, a_w, M_w, invPiMw, r, dr);
+    float invR  = 1.0 / max(r, 1e-4);
+    float invR2 = invR * invR;
+    return vec3(st.y, B2 * dr * invR2 * invR, B * invR2);
 }
 
 vec3 traceMorrisThorne(vec3 u_cam, vec3 rd) {
-    float b0 = uHorizon * 1.25;
-    float a_w = max(uThroatLen, 0.0);
-    float M_w = max(0.45 * b0, 0.1);
+    float b0      = uHorizon * 1.25;
+    float a_w     = max(uThroatLen, 0.0);
+    float M_w     = max(0.45 * b0, 0.1);
+    float invPiMw = 2.0 / (PI * M_w);
+    float invB02  = 1.0 / (b0 * b0);
 
     vec3 u_sphere = uWormholeSide * u_cam;
     vec3 e_l = u_sphere;
@@ -527,8 +528,9 @@ vec3 traceMorrisThorne(vec3 u_cam, vec3 rd) {
 
     float l0 = uWormholeL;
     float r0, dr0;
-    wormholeRadius(l0, b0, a_w, M_w, r0, dr0);
-    float B = r0 * sin_a;
+    wormholeRadius(l0, b0, a_w, M_w, invPiMw, r0, dr0);
+    float B  = r0 * sin_a;
+    float B2 = B * B;
 
     vec3 st = vec3(l0, dl0, 0.0);
     float escape_l = max(30.0, abs(l0) + 20.0 + a_w);
@@ -537,20 +539,78 @@ vec3 traceMorrisThorne(vec3 u_cam, vec3 rd) {
     float accumAlpha = 0.0;
     float throatGlow = 0.0;
 
-    float r_disk_in = b0 * 1.35;
+    float r_disk_in  = b0 * 1.35;
     float r_disk_out = b0 * 4.5;
+    float eps_mouth  = max(1e-3 * b0, 1e-3);
+
+    bool escaped = false;
+    bool trapped = false;
+    int stepsUsed = 0;
 
     for (int i = 0; i < MAX_STEPS; i++) {
-        if (abs(st.x) > escape_l) break;
+        stepsUsed = i + 1;
+        if (abs(st.x) > escape_l) {
+            escaped = true;
+            break;
+        }
 
+        // 1. Exact 1-step analytical traversal across the flat cylinder (|l| <= a_w)
+        if (a_w > 0.0 && abs(st.x) <= a_w) {
+            float v2 = 1.0 - B2 * invB02;
+            if (v2 <= 1e-8) {
+                // Turning ray (B > b0) slightly overshot the C1 mouth -> reflect cleanly outside
+                if (abs(l0) > a_w && B > b0 * 1.00001) {
+                    float side = (l0 >= 0.0) ? 1.0 : -1.0;
+                    st.x = side * (a_w + eps_mouth);
+                    st.y = side * max(abs(st.y), 1e-3);
+                    continue;
+                }
+                if (uBloom != 0) throatGlow = 0.65;
+                trapped = true;
+                break;
+            }
+
+            float v_abs = sqrt(v2);
+            if (v_abs < 1e-4) {
+                if (uBloom != 0) throatGlow = 0.65;
+                trapped = true;
+                break;
+            }
+
+            float dir_l  = (st.y >= 0.0) ? 1.0 : -1.0;
+            float l_exit = dir_l * (a_w + eps_mouth);
+            float dt_cyl = (l_exit - st.x) / (dir_l * v_abs);
+
+            st.x = l_exit;
+            st.y = dir_l * v_abs;
+            st.z = mod(st.z + B * invB02 * dt_cyl, 2.0 * PI);
+
+            if (uBloom != 0) {
+                throatGlow += clamp(dt_cyl * 0.04, 0.0, 0.65);
+            }
+            continue;
+        }
+
+        // 2. Reuse (r_curr, dr_curr) directly for k1 (saves 1 wormholeRadius per step)
         float r_curr, dr_curr;
-        wormholeRadius(st.x, b0, a_w, M_w, r_curr, dr_curr);
-        float dlam = clamp(0.06 * r_curr, 0.025, 0.65);
+        wormholeRadius(st.x, b0, a_w, M_w, invPiMw, r_curr, dr_curr);
+        float invR  = 1.0 / max(r_curr, 1e-4);
+        float invR2 = invR * invR;
+        vec3 k1 = vec3(st.y, B2 * dr_curr * invR2 * invR, B * invR2);
 
-        vec3 k1 = wormholeDeriv(st, B, b0, a_w, M_w);
-        vec3 k2 = wormholeDeriv(st + 0.5 * dlam * k1, B, b0, a_w, M_w);
-        vec3 k3 = wormholeDeriv(st + 0.5 * dlam * k2, B, b0, a_w, M_w);
-        vec3 k4 = wormholeDeriv(st + dlam * k3, B, b0, a_w, M_w);
+        // 3. Smooth adaptive step: fine near throat/disk, fast far-field escape
+        float farBoost = smoothstep(r_disk_out, r_disk_out * 2.5, r_curr);
+        float dlam = clamp(0.055 * r_curr + farBoost * 0.14 * r_curr, 0.025, 2.5);
+
+        // Gently tighten step when approaching the C1 throat mouth from outside
+        float distToMouth = abs(st.x) - a_w;
+        if (st.x * st.y < 0.0 && distToMouth > 0.0) {
+            dlam = min(dlam, max(distToMouth / max(abs(st.y), 0.15) * 0.85, 0.025));
+        }
+
+        vec3 k2 = wormholeDeriv(st + 0.5 * dlam * k1, B, B2, b0, a_w, M_w, invPiMw);
+        vec3 k3 = wormholeDeriv(st + 0.5 * dlam * k2, B, B2, b0, a_w, M_w, invPiMw);
+        vec3 k4 = wormholeDeriv(st + dlam * k3,       B, B2, b0, a_w, M_w, invPiMw);
 
         vec3 st_next = st + (dlam / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
 
@@ -559,19 +619,27 @@ vec3 traceMorrisThorne(vec3 u_cam, vec3 rd) {
             throatGlow += exp(-distThroat * 8.0) * 0.008;
         }
 
-        if (uShowDisk != 0 && st.x > 0.0) {
-            vec3 dirPrev = cos(st.z) * u_sphere + sin(st.z) * e_tan;
-            vec3 dirNext = cos(st_next.z) * u_sphere + sin(st_next.z) * e_tan;
-            if (dirPrev.y * dirNext.y <= 0.0) {
-                float t = abs(dirPrev.y) / (abs(dirPrev.y) + abs(dirNext.y) + 1e-6);
+        // 4. Guarded disk crossing: only run trig near the disk annulus, scalar Y test first
+        if (uShowDisk != 0 && st.x > 0.0 && r_curr > r_disk_in * 0.75 && r_curr < r_disk_out * 1.25) {
+            float c0 = cos(st.z),      s0 = sin(st.z);
+            float c1 = cos(st_next.z), s1 = sin(st_next.z);
+            float yPrev = c0 * u_sphere.y + s0 * e_tan.y;
+            float yNext = c1 * u_sphere.y + s1 * e_tan.y;
+
+            if (yPrev * yNext <= 0.0) {
+                float t = abs(yPrev) / (abs(yPrev) + abs(yNext) + 1e-6);
                 float hit_l = mix(st.x, st_next.x, t);
-                float hit_r, hit_dr;
-                wormholeRadius(hit_l, b0, a_w, M_w, hit_r, hit_dr);
-                if (hit_r > r_disk_in && hit_r < r_disk_out) {
-                    vec3 hitDir = normalize(mix(dirPrev, dirNext, t));
-                    float hit_phi = atan(-hitDir.z, hitDir.x);
-                    shadeDiskHit(hit_r, hit_phi, r_disk_in, r_disk_out, 0.25, 1.0, accumCol, accumAlpha);
-                    if (accumAlpha > 0.99) break;
+                if (hit_l > 0.0) {
+                    float hit_r, hit_dr;
+                    wormholeRadius(hit_l, b0, a_w, M_w, invPiMw, hit_r, hit_dr);
+                    if (hit_r > r_disk_in && hit_r < r_disk_out) {
+                        vec3 dirPrev = c0 * u_sphere + s0 * e_tan;
+                        vec3 dirNext = c1 * u_sphere + s1 * e_tan;
+                        vec3 hitDir = normalize(mix(dirPrev, dirNext, t));
+                        float hit_phi = atan(-hitDir.z, hitDir.x);
+                        shadeDiskHit(hit_r, hit_phi, r_disk_in, r_disk_out, 0.25, 1.0, accumCol, accumAlpha);
+                        if (accumAlpha > 0.99) break;
+                    }
                 }
             }
         }
@@ -579,9 +647,16 @@ vec3 traceMorrisThorne(vec3 u_cam, vec3 rd) {
         st = st_next;
     }
 
-    vec3 finalDir = normalize(cos(st.z) * u_sphere + sin(st.z) * e_tan);
-    vec3 sky = (st.x >= 0.0) ? sampleUniverseA(finalDir) : sampleUniverseB(finalDir);
-    accumCol += sky * (1.0 - accumAlpha);
+    // --- 3-line Debug Mode (uncomment to verify physical seam & step load) ---
+    // float dbgUniv = escaped ? ((st.x < 0.0) ? 1.0 : 0.0) : 0.5;
+    // float dbgStep = float(stepsUsed) / float(MAX_STEPS);
+    // return vec3(dbgUniv, dbgStep, 0.5 + 0.5 * sin(st.z * 6.0));
+
+    if (escaped && !trapped && accumAlpha < 0.99) {
+        vec3 finalDir = normalize(cos(st.z) * u_sphere + sin(st.z) * e_tan);
+        vec3 sky = (st.x >= 0.0) ? sampleUniverseA(finalDir) : sampleUniverseB(finalDir);
+        accumCol += sky * (1.0 - accumAlpha);
+    }
 
     if (uBloom != 0 && accumAlpha < 0.99) {
         accumCol += vec3(0.55, 0.78, 1.0) * min(throatGlow, 0.65) * 0.55 * (1.0 - accumAlpha);
